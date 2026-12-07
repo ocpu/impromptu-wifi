@@ -199,8 +199,8 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          # Workspace rust-version, set by heapless 0.9.
-          - rust: "1.87"
+          # Workspace rust-version, set by heapless 0.9.4.
+          - rust: "1.88"
             args: >-
               -p impromptu-wifi -p impromptu-wifi-proto -p impromptu-wifi-traits -p impromptu-wifi-core -p impromptu-wifi-client -p impromptu-wifi-serial -p impromptu-wifi-ble
               --features impromptu-wifi/serial,impromptu-wifi/ble
@@ -233,4 +233,10 @@ jobs:
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - run: python3 -I scripts/check-dep-age.py --min-days 14 Cargo.lock examples/esp32s3/Cargo.lock
+      # pin-project-lite 0.2.19 fixes soundness bugs, and 0.2.17 and 0.2.18
+      # are yanked. Remove the --allow on or after 2026-12-16, when 0.2.19 is
+      # 14 days old.
+      - run: >-
+          python3 -I scripts/check-dep-age.py --min-days 14
+          --allow pin-project-lite@0.2.19
+          Cargo.lock examples/esp32s3/Cargo.lock

@@ -21,7 +21,7 @@
 //! Features enable the layers they build on: `serial` and `ble` enable
 //! `device` and `client`, and each platform feature enables its transports.
 //!
-//! Without features the minimum supported Rust version is 1.87. The
+//! Without features the minimum supported Rust version is 1.88. The
 //! `embassy*`, `esp`, `host*` and `linux*` features need 1.91.
 //!
 //! ```

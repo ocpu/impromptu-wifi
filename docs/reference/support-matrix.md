@@ -93,7 +93,7 @@ Tools and apps that provision a device.
 | `xtensa-esp32s3-none-elf` | `examples/esp32s3` | **Built** and **Tested** |
 | `arm-unknown-linux-musleabihf`, `armv7-unknown-linux-musleabihf`, `aarch64-unknown-linux-musl` | `impromptu-wifi-device` | **Built**; ARMv6 and AArch64 **Tested** |
 | `wasm32-unknown-unknown` | `impromptu-wifi-web` (with `--cfg=web_sys_unstable_apis`) | **Built** |
-| Minimum Rust | 1.87 for the `no_std` crates; 1.91 for embassy, host, CLI, Linux and web | **Built** |
+| Minimum Rust | 1.88 for the `no_std` crates; 1.91 for embassy, host, CLI, Linux and web | **Built** |
 
 ## Known issues
 
