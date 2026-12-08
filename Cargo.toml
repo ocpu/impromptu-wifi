@@ -8,7 +8,7 @@ edition = "2021"
 license = "MIT OR Apache-2.0"
 repository = "https://github.com/ocpu/impromptu-wifi"
 homepage = "https://ocpu.github.io/impromptu-wifi/"
-rust-version = "1.87" # set by heapless 0.9
+rust-version = "1.88" # set by heapless 0.9.4
 
 # Every crate in the stack shares one version so users never have to work
 # out which combinations are compatible.

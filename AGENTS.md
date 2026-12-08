@@ -41,8 +41,8 @@ Other checks CI runs:
 - `no_std`: build the `NO_STD_CRATES` (see ci.yml) and `impromptu-wifi-embassy`
   for `thumbv6m-none-eabi`, `thumbv7em-none-eabihf`, `riscv32imac-unknown-none-elf`.
   `trouble`/`trouble-central` don't build on thumbv6m (no atomic CAS).
-- MSRV: 1.87 for the `no_std` crates, 1.91 for embassy, host, cli, linux and web
-  (`cargo +1.87 check ...`, args in the `msrv` job).
+- MSRV: 1.88 for the `no_std` crates, 1.91 for embassy, host, cli, linux and web
+  (`cargo +1.88 check ...`, args in the `msrv` job).
 - Raspberry Pi daemon builds (static musl, linked by `rust-lld` via
   `.cargo/config.toml`, no cross toolchain needed):
   `cargo build --release -p impromptu-wifi-linux --features daemon --bin impromptu-wifi-device --target aarch64-unknown-linux-musl`
