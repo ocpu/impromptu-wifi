@@ -316,9 +316,11 @@ impl WpaWifi {
                 .await
                 .map_err(|e| (ConnectError::InvalidCredentials, e.to_string()))?;
             // WPA3 (SAE) where wpa_supplicant and the driver support it;
-            // WPA2 otherwise. PMF is optional, as SAE requires.
+            // WPA2 otherwise. PMF is optional, as SAE requires. key_mgmt is
+            // a list of names, not a string: wpa_supplicant splits it on
+            // whitespace and doesn't strip quotes.
             let wpa3 = ctrl
-                .ok(&set("key_mgmt", "\"WPA-PSK WPA-PSK-SHA256 SAE\"".into()))
+                .ok(&set("key_mgmt", "WPA-PSK WPA-PSK-SHA256 SAE".into()))
                 .await;
             if wpa3.is_ok() {
                 let _ = ctrl.ok(&set("ieee80211w", "1".into())).await;

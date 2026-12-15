@@ -16,14 +16,49 @@ use impromptu_wifi_linux::{ConnectError, NetworkStatus, WifiAuth, WifiConnect, W
 struct State {
     /// id -> (ssid as set, psk as set, disabled)
     networks: BTreeMap<u32, (String, String, bool)>,
+    /// id -> key management methods, for networks that set `key_mgmt`.
+    key_mgmt: BTreeMap<u32, Vec<String>>,
     next_id: u32,
     connected: Option<u32>,
     saved: Vec<String>,
     log: Vec<String>,
 }
 
-/// The access points in range: ssid -> passphrase.
-const RANGE: &[(&str, &str)] = &[("home", "hunter22")];
+/// The access points in range: ssid, passphrase, and the key management
+/// method the access point requires.
+const RANGE: &[(&str, &str, &str)] = &[
+    ("home", "hunter22", "WPA-PSK"),
+    ("lab", "correct horse", "SAE"),
+];
+
+/// wpa_supplicant's `key_mgmt` value for a network that doesn't set one.
+const DEFAULT_KEY_MGMT: &[&str] = &["WPA-PSK", "WPA-EAP"];
+
+/// Parse a `key_mgmt` value as wpa_supplicant's `wpa_config_parse_key_mgmt`
+/// does: names separated by spaces or tabs, no quoting. `None` if a name is
+/// unknown or the list is empty (wpa_supplicant answers FAIL).
+fn parse_key_mgmt(value: &str) -> Option<Vec<String>> {
+    const KNOWN: &[&str] = &[
+        "NONE",
+        "WPA-PSK",
+        "WPA-EAP",
+        "IEEE8021X",
+        "WPA-PSK-SHA256",
+        "WPA-EAP-SHA256",
+        "FT-PSK",
+        "FT-EAP",
+        "SAE",
+        "FT-SAE",
+        "OWE",
+    ];
+    let names: Vec<String> = value
+        .split([' ', '\t'])
+        .filter(|name| !name.is_empty())
+        .map(str::to_owned)
+        .collect();
+    let known = names.iter().all(|name| KNOWN.contains(&name.as_str()));
+    (known && !names.is_empty()).then_some(names)
+}
 
 fn unhex(s: &str) -> String {
     let bytes: Vec<u8> = (0..s.len())
@@ -74,6 +109,15 @@ fn wpa_supplicant(dir: &std::path::Path) -> Arc<Mutex<State>> {
                     match *field {
                         "ssid" => n.0 = value,
                         "psk" => n.1 = value.trim_matches('"').into(),
+                        "key_mgmt" => match parse_key_mgmt(&value) {
+                            Some(methods) => {
+                                s.key_mgmt.insert(id, methods);
+                            }
+                            None => {
+                                sock.send_to_addr(b"FAIL\n", &from).unwrap();
+                                continue;
+                            }
+                        },
                         _ => {}
                     }
                     "OK\n".into()
@@ -85,11 +129,20 @@ fn wpa_supplicant(dir: &std::path::Path) -> Arc<Mutex<State>> {
                     }
                     let (ssid, psk, _) = s.networks[&id].clone();
                     let ssid = unhex(&ssid);
-                    match RANGE.iter().find(|(name, _)| *name == ssid) {
+                    let methods: Vec<String> = match s.key_mgmt.get(&id) {
+                        Some(methods) => methods.clone(),
+                        None => DEFAULT_KEY_MGMT.iter().map(|m| m.to_string()).collect(),
+                    };
+                    // An access point whose security the network doesn't
+                    // allow is no match, as with a real wpa_supplicant.
+                    let in_range = RANGE.iter().find(|(name, _, required)| {
+                        *name == ssid && methods.iter().any(|m| m == required)
+                    });
+                    match in_range.map(|(_, pass, _)| pass) {
                         None => events.extend(
                             (0..3).map(|_| "<3>CTRL-EVENT-NETWORK-NOT-FOUND".to_owned()),
                         ),
-                        Some((_, pass)) if *pass != psk => events.push(format!(
+                        Some(pass) if *pass != psk => events.push(format!(
                             "<3>CTRL-EVENT-SSID-TEMP-DISABLED id={id} ssid=\"{ssid}\" auth_failures=1 duration=10 reason=WRONG_KEY"
                         )),
                         Some(_) => {
@@ -216,6 +269,17 @@ async fn failed_joins_are_classified_and_cleaned_up() {
     assert!(s.networks.is_empty(), "failed networks are removed");
     assert!(s.saved.is_empty(), "nothing is saved");
     assert!(!s.log.iter().any(|c| c == "SAVE_CONFIG"));
+}
+
+#[tokio::test]
+async fn wpa3_only_networks_are_joined_with_sae() {
+    let (_dir, state, mut wifi) = setup().await;
+    let url = wifi.connect("lab", "correct horse").await.unwrap();
+    assert_eq!(url.as_deref(), Some("http://10.0.0.7"));
+    let s = state.lock().unwrap();
+    let methods = s.key_mgmt.values().next().expect("key_mgmt was set");
+    assert!(methods.iter().any(|m| m == "SAE"), "{methods:?}");
+    assert!(methods.iter().any(|m| m == "WPA-PSK"), "{methods:?}");
 }
 
 #[tokio::test]
