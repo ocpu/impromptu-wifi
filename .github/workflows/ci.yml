@@ -153,6 +153,10 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: esp-rs/xtensa-toolchain@ec6d36527049a7f4fb2cb0c1a644668c1bb8a2a4 # v1.7.0
+        env:
+          # espup queries the GitHub API for toolchain releases; without a
+          # token it shares the runner IP's 60 requests/hour limit and fails.
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         with:
           buildtargets: esp32s3
           # Pinned for the same reason as RUST_STABLE.
