@@ -9,7 +9,8 @@ use impromptu_wifi_core::proto::ble::{Capabilities, MAX_RPC_FRAME};
 use impromptu_wifi_core::proto::{Command, ErrorCode, RawRpc, State, Transport};
 use impromptu_wifi_core::{
     unsupported, AuthEvent, AuthSource, ConnectError, DeviceInfoSource, Driver, HostnameError,
-    HostnameProvider, Identify, NetworkInfo, ScanError, Url, WifiAuth, WifiConnect, WifiScanner,
+    HostnameProvider, Identify, Link, NetworkInfo, ScanError, Url, WifiAuth, WifiConnect,
+    WifiScanner,
 };
 
 #[derive(Debug, PartialEq)]
@@ -41,8 +42,10 @@ impl GattServer for FakeGatt {
     async fn rpc_command_written(&mut self, buf: &mut [u8]) -> Result<usize, Self::Error> {
         yield_now().await; // let a ready AuthSource win the race first
         let w = self.writes.pop_front().ok_or("disconnected")?;
-        buf[..w.len()].copy_from_slice(&w);
-        Ok(w.len())
+        // As the trouble-host and BlueZ servers do: copy what fits.
+        let n = w.len().min(buf.len());
+        buf[..n].copy_from_slice(&w[..n]);
+        Ok(n)
     }
     async fn set_state(&mut self, v: u8) -> Result<(), Self::Error> {
         self.seen.push(Seen::State(State::try_from(v).unwrap()));
@@ -185,6 +188,43 @@ fn capabilities_follow_the_impls() {
         | Capabilities::HOSTNAME;
     assert_eq!(LAMP_CAPS, all);
     assert_eq!(BARE_CAPS, Capabilities::DEVICE_INFO | Capabilities::SCAN);
+}
+
+/// The longest frame there is: setting a 255-byte device name.
+fn longest_frame() -> Vec<u8> {
+    let name = "n".repeat(255);
+    let mut buf = [0u8; MAX_RPC_FRAME];
+    let n = Command::DeviceName(Some(&name))
+        .encode(Transport::Ble, &mut buf)
+        .unwrap();
+    assert_eq!(n, MAX_RPC_FRAME);
+    buf.to_vec()
+}
+
+#[test]
+fn the_longest_frame_in_one_write_arrives_whole() {
+    // A client with an ATT MTU of 261 or more writes it at once.
+    let frame = longest_frame();
+    let mut gatt = FakeGatt::default();
+    gatt.writes.push_back(frame.clone());
+    let mut link = BleLink::new(gatt, BARE_CAPS);
+
+    let mut rx = [0u8; MAX_RPC_FRAME];
+    assert_eq!(block_on(link.recv(&mut rx)), Ok(Some(frame.len())));
+    assert_eq!(rx.as_slice(), frame.as_slice());
+}
+
+#[test]
+fn a_write_longer_than_any_frame_is_refused_not_cut() {
+    // A whole frame followed by junk must not pass as that frame.
+    let mut write = longest_frame();
+    write.extend([0xaa; 42]);
+    let mut gatt = FakeGatt::default();
+    gatt.writes.push_back(write);
+    let mut link = BleLink::new(gatt, BARE_CAPS);
+
+    let mut rx = [0u8; MAX_RPC_FRAME];
+    assert_eq!(block_on(link.recv(&mut rx)), Ok(None));
 }
 
 #[test]
