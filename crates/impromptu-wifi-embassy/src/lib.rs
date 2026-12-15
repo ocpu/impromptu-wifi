@@ -35,6 +35,7 @@
 //! On other chips, implement [`WifiConnect`] and [`WifiScanner`] over your
 //! Wi-Fi driver; the `net` helpers still apply.
 #![no_std]
+#![cfg_attr(docsrs, feature(doc_cfg))]
 #![forbid(unsafe_code)]
 #![warn(missing_docs)]
 #![allow(async_fn_in_trait)]

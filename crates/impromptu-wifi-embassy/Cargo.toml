@@ -55,6 +55,11 @@ trouble-host = { version = "0.7.0", optional = true, default-features = false, f
 embassy-time = { version = "0.5.1", features = ["std", "generic-queue-8"] }
 embedded-hal = "1.0.0"
 
+[package.metadata.docs.rs]
+# Every feature except `esp`, which needs a chip feature from the application.
+features = ["trouble", "trouble-central", "usb", "embassy-net", "flash", "defmt"]
+rustdoc-args = ["--cfg", "docsrs"]
+
 [[test]]
 name = "usb_zlp"
 required-features = ["usb"]

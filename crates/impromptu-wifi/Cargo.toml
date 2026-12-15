@@ -88,7 +88,7 @@ impromptu-wifi-linux = { path = "../impromptu-wifi-linux", version = "0.1.0", op
 # Every feature except `esp`, which needs a chip feature from the application.
 features = [
     "defmt",
-    "embassy-trouble", "embassy-trouble-central", "embassy-usb", "embassy-net",
+    "embassy-trouble", "embassy-trouble-central", "embassy-usb", "embassy-net", "embassy-flash",
     "host-serial", "host-ble",
     "linux-networkmanager", "linux-hostnamed", "linux-serial", "linux-bluez",
 ]

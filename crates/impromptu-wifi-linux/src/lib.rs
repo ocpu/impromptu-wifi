@@ -28,6 +28,7 @@
 //!
 //! The client side for Linux, macOS and Windows lives in `impromptu-wifi-host` and
 //! the `impromptu-wifi` CLI.
+#![cfg_attr(docsrs, feature(doc_cfg))]
 
 #[cfg(feature = "bluez")]
 pub mod bluez;
