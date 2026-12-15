@@ -48,3 +48,7 @@ zbus = { version = "5.19", default-features = false, features = ["tokio"] }
 [[test]]
 name = "bluez"
 required-features = ["ble"]
+
+[[test]]
+name = "send"
+required-features = ["serial", "ble"]
