@@ -254,12 +254,16 @@ where
 
             Decision::ReportState => {
                 if machine.state() == State::Provisioned {
+                    // The URL result answers this command, so it carries this
+                    // command's id: a result's first byte is "command being
+                    // responded to". ESPHome does the same, and the official
+                    // serial SDK drops results for any other command.
                     let current = url.as_deref();
                     send_strings(
                         link,
                         machine,
                         tx,
-                        command_id::WIFI_SETTINGS,
+                        command_id::GET_CURRENT_STATE,
                         current.as_slice(),
                     )
                     .await?;

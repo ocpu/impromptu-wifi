@@ -343,7 +343,8 @@ fn provisioned_elsewhere_is_reported_and_answered() {
     assert_eq!(driver.machine().state(), State::Provisioned);
 
     // A client asking for the state now hears "provisioned" with the URL,
-    // as after a provisioning on this transport.
+    // in a result for its own command (0x02), as ESPHome sends it and the
+    // official serial SDK expects it.
     let (link, wifi, device) = driver.into_parts();
     let mut io = link.into_inner();
     io.input.extend(client_packet(Command::GetCurrentState));
@@ -356,7 +357,7 @@ fn provisioned_elsewhere_is_reported_and_answered() {
     assert!(seen.contains(&Seen::State(State::Provisioned)), "{seen:?}");
     assert_eq!(
         seen.last(),
-        Some(&Seen::Result(0x01, strings(&["http://192.168.1.50"]))),
+        Some(&Seen::Result(0x02, strings(&["http://192.168.1.50"]))),
         "{seen:?}"
     );
 }
