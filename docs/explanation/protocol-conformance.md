@@ -44,8 +44,12 @@ matching capability bits.
 
 - Every RPC first resets the error to "no error", as the serial specification
   asks.
-- "Request current state" on a provisioned serial device also re-sends the
-  result of the successful provisioning, as the serial specification asks.
+- "Request current state" on a provisioned serial device also sends the
+  result of the successful provisioning (the redirect URL), as the serial
+  specification asks. The result carries command id `0x02`, the command it
+  answers, as ESPHome sends it and the official serial SDK
+  (`improv-wifi/sdk-serial-js`) requires. The client accepts `0x01` there
+  too.
 - Hostnames are checked against the specification's rule (RFC 1123: letters,
   digits and hyphens, at most 255 characters, no leading or trailing hyphen)
   and refused with error `0x05`.

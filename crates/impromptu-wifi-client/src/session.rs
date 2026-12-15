@@ -7,8 +7,10 @@
 //! * Every command is acknowledged with "no error". That's informational.
 //! * Any other error while a command is outstanding is that command's failure.
 //! * A result whose command id matches the outstanding command answers it.
-//!   The one exception is "get current state" on serial: a provisioned
-//!   device answers it with a *Wi-Fi settings* result carrying the URL.
+//!   A provisioned serial device answers "get current state" with a result
+//!   carrying the URL. ESPHome tags it with the command's own id (0x02);
+//!   devices built from earlier revisions of impromptu-wifi tag it as a
+//!   *Wi-Fi settings* result (0x01), so both ids answer it.
 //! * Serial scans answer with one result per network and finish with an
 //!   empty result. BLE scans answer with a single result.
 //! * Identify (BLE) has no response at all, so it never involves the
@@ -292,13 +294,28 @@ mod tests {
     }
 
     #[test]
-    fn get_state_when_provisioned_waits_for_wifi_result() {
+    fn get_state_when_provisioned_waits_for_its_result() {
         let mut s = Session::new(Transport::Serial);
         s.begin(&Command::GetCurrentState);
         assert_eq!(s.on_event(Event::State(State::Provisioned)), Step::Continue);
         assert_eq!(
             s.on_event(Event::Result {
-                command: 0x01,
+                command: command_id::GET_CURRENT_STATE,
+                empty: false
+            }),
+            Step::Result { last: true }
+        );
+    }
+
+    #[test]
+    fn get_state_also_accepts_a_wifi_settings_result() {
+        // Earlier impromptu-wifi devices answer with id 0x01.
+        let mut s = Session::new(Transport::Serial);
+        s.begin(&Command::GetCurrentState);
+        assert_eq!(s.on_event(Event::State(State::Provisioned)), Step::Continue);
+        assert_eq!(
+            s.on_event(Event::Result {
+                command: command_id::WIFI_SETTINGS,
                 empty: false
             }),
             Step::Result { last: true }

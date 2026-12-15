@@ -13,8 +13,12 @@ pub trait GattServer {
     /// Stack failure. Fatal to the driver loop.
     type Error: core::fmt::Debug;
 
-    /// Wait for the next write to the RPC command characteristic and copy
-    /// it into `buf`. Must be cancel-safe.
+    /// Wait for the next write to the RPC command characteristic, copy it
+    /// into `buf` and return how many bytes were copied. Must be
+    /// cancel-safe.
+    ///
+    /// [`BleLink`] passes a `buf` of [`MAX_WRITE_LEN`] bytes, which holds
+    /// any write ATT allows.
     async fn rpc_command_written(&mut self, buf: &mut [u8]) -> Result<usize, Self::Error>;
 
     /// Set the current-state characteristic and notify subscribers.
@@ -50,12 +54,20 @@ pub const fn capabilities<W: WifiScanner, D: Identify + HostnameProvider>() -> C
     caps
 }
 
+/// The longest attribute value ATT allows, so the longest possible write
+/// (Bluetooth Core Specification, Vol 3, Part F, 3.2.9).
+///
+/// [`BleLink`] receives writes into a buffer this large, so it sees every
+/// write whole: a write longer than an RPC frame is refused, not cut into
+/// something that looks like one.
+pub const MAX_WRITE_LEN: usize = 512;
+
 /// An Improv link over a GATT server.
 pub struct BleLink<G> {
     gatt: G,
     caps: Capabilities,
     assembler: RpcAssembler,
-    chunk: [u8; 256],
+    chunk: [u8; MAX_WRITE_LEN],
 }
 
 impl<G: GattServer> BleLink<G> {
@@ -65,7 +77,7 @@ impl<G: GattServer> BleLink<G> {
             gatt,
             caps,
             assembler: RpcAssembler::new(),
-            chunk: [0; 256],
+            chunk: [0; MAX_WRITE_LEN],
         }
     }
 

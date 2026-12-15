@@ -6,7 +6,8 @@
 //! accepts the GATT application and the advertisement, reading them back as
 //! `bluetoothd` does. Toward the central it shows the advertisement as an
 //! `org.bluez.Device1`, and on `Connect` mirrors the application as remote
-//! GATT objects, forwarding reads (as long reads in 22-byte pieces),
+//! GATT objects, forwarding reads (as long reads in 22-byte pieces, each
+//! announced as a change of `Value`, as `bluetoothd` caches what it read),
 //! writes and notifications (cut to 20 bytes, as with a 23-byte MTU). It is
 //! written from the BlueZ D-Bus API documentation; it can't prove
 //! `bluetoothd` behaves identically.
@@ -424,10 +425,14 @@ async fn call_device(
 #[interface(name = "org.bluez.GattCharacteristic1")]
 impl MirrorCharacteristic {
     /// A long read, as bluetoothd does it: pieces at increasing offsets.
+    /// bluetoothd stores the value it read and emits `PropertiesChanged`
+    /// for `Value` before it replies (`chrc_read_cb` in
+    /// `src/gatt-client.c`), so this does too.
     async fn read_value(
-        &self,
+        &mut self,
         _options: HashMap<String, OwnedValue>,
         #[zbus(connection)] conn: &Connection,
+        #[zbus(signal_emitter)] emitter: SignalEmitter<'_>,
     ) -> zbus::fdo::Result<Vec<u8>> {
         let mut value = Vec::new();
         loop {
@@ -440,6 +445,8 @@ impl MirrorCharacteristic {
             let done = piece.len() < READ_PIECE;
             value.extend(piece.into_iter().take(READ_PIECE));
             if done {
+                self.value = value.clone();
+                self.value_changed(&emitter).await?;
                 return Ok(value);
             }
         }
@@ -562,10 +569,14 @@ struct Wifi;
 
 impl WifiConnect for Wifi {
     async fn connect(&mut self, ssid: &str, password: &str) -> Result<Option<Url>, ConnectError> {
-        if (ssid, password) == ("home", "hunter22") {
-            Ok(Some(Url::try_from("http://192.168.1.50").unwrap()))
-        } else {
-            Err(ConnectError::InvalidCredentials)
+        match (ssid, password) {
+            ("home", "hunter22") => Ok(Some(Url::try_from("http://192.168.1.50").unwrap())),
+            // A network that takes a while to join.
+            ("slow-home", "hunter22") => {
+                tokio::time::sleep(Duration::from_millis(200)).await;
+                Ok(Some(Url::try_from("http://192.168.1.51/slow").unwrap()))
+            }
+            _ => Err(ConnectError::InvalidCredentials),
         }
     }
 }
@@ -605,6 +616,17 @@ async fn device(
         let _ = stop.await;
         driver.into_parts().0.into_inner().stop().await;
         url
+    })
+}
+
+/// Start the device side and keep answering commands, also after a join.
+async fn serving_device(bus: &Bus) -> tokio::task::JoinHandle<()> {
+    let conn = connect(bus).await;
+    let adapter = Adapter::first(&conn).await.unwrap();
+    let gatt = BluezGatt::start(&conn, &adapter, CAPS).await.unwrap();
+    tokio::spawn(async move {
+        let mut driver = Driver::new(BleLink::new(gatt, CAPS), Wifi, Pi, false);
+        let _ = driver.run(&mut NoAuth).await;
     })
 }
 
@@ -701,6 +723,37 @@ async fn cli_side_provisions_linux_device_through_bluez() {
         w.app.is_none() && w.ad.is_none()
     })
     .await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn each_command_on_one_connection_gets_its_own_result() {
+    let bus = private_bus().await;
+    let (world, _bluetoothd) = fake_bluetoothd(&bus).await;
+    let device = serving_device(&bus).await;
+    wait_until("the device advertises", || {
+        world.lock().unwrap().ad.is_some()
+    })
+    .await;
+
+    let adapter = BleAdapter::first_on(connect(&bus).await).await.unwrap();
+    let d = ble::find(&adapter, ADDRESS, Duration::from_secs(1))
+        .await
+        .unwrap()
+        .expect("found by address");
+    let gatt = BleGattClient::connect(d.peripheral).await.unwrap();
+    let mut client = Client::new(BleClientLink::new(gatt));
+
+    // Both results are longer than one notification, so each takes a long
+    // read, and bluetoothd announces every read as a change of the value.
+    let first = client.provision("home", "hunter22").await.unwrap();
+    assert_eq!(first.as_deref(), Some("http://192.168.1.50"));
+    // The device answers this join late, so for a while the characteristic
+    // still holds the first join's result.
+    let second = client.provision("slow-home", "hunter22").await.unwrap();
+    assert_eq!(second.as_deref(), Some("http://192.168.1.51/slow"));
+
+    client.into_inner().into_inner().disconnect().await.unwrap();
+    device.abort();
 }
 
 #[tokio::test(flavor = "multi_thread")]

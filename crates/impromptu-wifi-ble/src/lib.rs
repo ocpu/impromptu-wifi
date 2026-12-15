@@ -32,7 +32,7 @@ mod client;
 mod device;
 
 pub use client::{BleClientLink, GattClient, Notification};
-pub use device::{capabilities, BleLink, GattServer};
+pub use device::{capabilities, BleLink, GattServer, MAX_WRITE_LEN};
 
 pub use impromptu_wifi_client;
 pub use impromptu_wifi_core;

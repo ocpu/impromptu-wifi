@@ -317,6 +317,10 @@ pub struct BleGattClient {
     rpc_result: OwnedObjectPath,
     capabilities: OwnedObjectPath,
     events: Events,
+    /// The RPC result value last read, until its echo arrives: bluetoothd
+    /// stores every value it reads and announces it as a change of `Value`
+    /// (`chrc_read_cb` in BlueZ's `src/gatt-client.c`).
+    read_echo: Option<Vec<u8>>,
 }
 
 impl BleGattClient {
@@ -412,6 +416,7 @@ impl BleGattClient {
             rpc_result,
             capabilities,
             events: Box::pin(futures::stream::select_all(streams)),
+            read_echo: None,
         })
     }
 
@@ -424,6 +429,15 @@ impl BleGattClient {
     pub async fn disconnect(self) -> Result<(), BleError> {
         call(&self.conn, &self.device, DEVICE, "Disconnect", &()).await?;
         Ok(())
+    }
+}
+
+/// Whether `bytes` hold a whole BLE RPC frame (command, length, data,
+/// checksum), so a notification was not cut to the MTU.
+fn rpc_frame_complete(bytes: &[u8]) -> bool {
+    match bytes.get(1) {
+        Some(&len) => bytes.len() >= usize::from(len) + 3,
+        None => false,
     }
 }
 
@@ -469,9 +483,22 @@ impl GattClient for BleGattClient {
                 return Ok(Notification::Error(first));
             }
             if path == self.rpc_result {
+                // The echo of our own read is not a new result. A notified
+                // value is at most MTU - 3 bytes and the value read was
+                // longer, so a real notification never equals it.
+                if self.read_echo.as_ref() == Some(&value) {
+                    self.read_echo = None;
+                    continue;
+                }
                 // A notification can be cut to the MTU; BlueZ's read returns
                 // the whole value.
-                let full = read(&self.conn, &self.rpc_result).await?;
+                let full = if rpc_frame_complete(&value) {
+                    value
+                } else {
+                    let full = read(&self.conn, &self.rpc_result).await?;
+                    self.read_echo = Some(full.clone());
+                    full
+                };
                 let n = full.len().min(buf.len());
                 buf[..n].copy_from_slice(&full[..n]);
                 return Ok(Notification::RpcResult(full.len()));

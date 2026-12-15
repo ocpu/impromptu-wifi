@@ -20,8 +20,9 @@ pub enum Decision<'a> {
         /// Passphrase.
         password: &'a str,
     },
-    /// Re-send the current state; on serial, if provisioned, also re-send
-    /// the Wi-Fi settings result.
+    /// Re-send the current state; on serial, if provisioned, also send the
+    /// URL the Wi-Fi settings result carried, as a result for "request
+    /// current state".
     ReportState,
     /// Run the device's identify action.
     Identify,
