@@ -3,10 +3,16 @@
 //!
 //! ```ignore
 //! let client = GattClient::<_, _, 4>::new(&stack, &conn).await?;
-//! let gatt = TroubleGattClient::new(&client, &conn).await?;
-//! let mut improv_wifi = impromptu_wifi_client::Client::new(BleClientLink::new(gatt));
-//! // trouble-host only delivers notifications while its client task runs.
-//! select(client.task(), improv_wifi.provision("home", "hunter22")).await;
+//! // trouble-host delivers ATT responses and notifications only while its
+//! // client task runs, so everything from service discovery on runs
+//! // beside it. `AppError` converts from `CentralError` and `ClientError`.
+//! let provision = async {
+//!     let gatt = TroubleGattClient::new(&client, &conn).await?;
+//!     let mut improv_wifi = impromptu_wifi_client::Client::new(BleClientLink::new(gatt));
+//!     let url = improv_wifi.provision("home", "hunter22").await?;
+//!     Ok::<_, AppError>(url)
+//! };
+//! select(client.task(), provision).await;
 //! ```
 //!
 //! # Required configuration
@@ -79,7 +85,14 @@ impl<'a, 'r, C: Controller, P: PacketPool, const MAX_SERVICES: usize>
     );
 
     /// Discover the Improv service on `conn` and subscribe to its
-    /// notifications. Run `client.task()` concurrently from here on.
+    /// notifications.
+    ///
+    /// `client.task()` must already run concurrently, as in the module
+    /// example: trouble-host delivers the responses to this call's ATT
+    /// requests only through that task. Without it, the first request
+    /// waits for the 30-second ATT transaction timeout, after which
+    /// trouble-host disconnects and this returns
+    /// [`CentralError::Ble`].
     pub async fn new(
         client: &'a GattClient<'r, C, P, MAX_SERVICES>,
         conn: &'a Connection<'r, P>,
