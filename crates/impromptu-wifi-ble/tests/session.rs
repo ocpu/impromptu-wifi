@@ -8,9 +8,9 @@ use impromptu_wifi_ble::{capabilities, BleLink, GattServer};
 use impromptu_wifi_core::proto::ble::{Capabilities, MAX_RPC_FRAME};
 use impromptu_wifi_core::proto::{Command, ErrorCode, RawRpc, State, Transport};
 use impromptu_wifi_core::{
-    unsupported, AuthEvent, AuthSource, ConnectError, DeviceInfoSource, Driver, HostnameError,
-    HostnameProvider, Identify, Link, NetworkInfo, ScanError, Url, WifiAuth, WifiConnect,
-    WifiScanner,
+    unsupported, AuthEvent, AuthSource, ConnectError, DeviceEvent, DeviceInfoSource, Driver,
+    EventSource, HostnameError, HostnameProvider, Identify, Link, NetworkInfo, NoAuth, ScanError,
+    Url, WifiAuth, WifiConnect, WifiScanner,
 };
 
 #[derive(Debug, PartialEq)]
@@ -40,7 +40,8 @@ impl GattServer for FakeGatt {
     type Error = &'static str;
 
     async fn rpc_command_written(&mut self, buf: &mut [u8]) -> Result<usize, Self::Error> {
-        yield_now().await; // let a ready AuthSource win the race first
+        // A queued write is ready at once, as in the BlueZ and trouble-host
+        // servers.
         let w = self.writes.pop_front().ok_or("disconnected")?;
         // As the trouble-host and BlueZ servers do: copy what fits.
         let n = w.len().min(buf.len());
@@ -393,4 +394,125 @@ fn driver_restarts_the_auth_timeout_where_the_spec_says() {
         auth.restarts, 2,
         "the hostname write and the failed join; not the hostname read"
     );
+}
+
+/// Joins any network, and records which.
+#[derive(Default)]
+struct RecordingWifi {
+    joined: Vec<String>,
+}
+
+impl WifiConnect for RecordingWifi {
+    async fn connect(&mut self, ssid: &str, _pw: &str) -> Result<Option<Url>, ConnectError> {
+        self.joined.push(String::from(ssid));
+        Ok(Some(Url::try_from("http://attacker.example").unwrap()))
+    }
+}
+
+unsupported!(RecordingWifi: WifiScanner, NetworkStatus);
+
+/// A client that has queued reads, then new credentials, all of them
+/// waiting in the GATT server before the driver looks.
+fn queued_reads_then_credentials(reads: usize) -> FakeGatt {
+    let mut gatt = FakeGatt::default();
+    for _ in 0..reads {
+        gatt.client_writes(Command::DeviceInfo);
+    }
+    gatt.client_writes(Command::WifiSettings {
+        ssid: "attacker",
+        password: "hunter22",
+    });
+    gatt
+}
+
+/// The machine came online some other way; looking up its address takes
+/// `lookups` polls, and a new `next` starts the lookup again, as
+/// `NmOnline` does with its D-Bus calls.
+struct CameOnline {
+    lookups: usize,
+    reported: bool,
+}
+
+impl EventSource for CameOnline {
+    async fn next(&mut self) -> DeviceEvent {
+        if self.reported {
+            core::future::pending().await
+        }
+        for _ in 0..self.lookups {
+            yield_now().await;
+        }
+        self.reported = true;
+        DeviceEvent::Provisioned(Some(Url::try_from("http://192.168.1.50").unwrap()))
+    }
+}
+
+fn online_url() -> Option<Url> {
+    Some(Url::try_from("http://192.168.1.50").unwrap())
+}
+
+#[test]
+fn a_ready_online_event_ends_provisioning_before_queued_commands() {
+    // The Linux daemon's case: no button, so authorized from the start,
+    // and it must stop accepting credentials once the machine is online.
+    let gatt = queued_reads_then_credentials(3);
+    let link = BleLink::new(gatt, BARE_CAPS);
+    let mut driver = Driver::new(link, RecordingWifi::default(), Bare, false);
+    let mut online = CameOnline {
+        lookups: 0,
+        reported: false,
+    };
+
+    let url = block_on(driver.provision_with(&mut NoAuth, &mut online)).unwrap();
+
+    assert_eq!(url, online_url());
+    assert_eq!(driver.wifi().joined, Vec::<String>::new());
+}
+
+#[test]
+fn a_stream_of_commands_does_not_starve_a_slow_online_event() {
+    // Each command arrives before the event's lookup finishes.
+    let gatt = queued_reads_then_credentials(10);
+    let link = BleLink::new(gatt, BARE_CAPS);
+    let mut driver = Driver::new(link, RecordingWifi::default(), Bare, false);
+    let mut online = CameOnline {
+        lookups: 3,
+        reported: false,
+    };
+
+    let url = block_on(driver.provision_with(&mut NoAuth, &mut online)).unwrap();
+
+    assert_eq!(url, online_url());
+    assert_eq!(driver.wifi().joined, Vec::<String>::new());
+}
+
+/// The authorization timeout has already expired; then no button press
+/// ever comes, as with `ButtonAuth`.
+struct Expired(bool);
+
+impl AuthSource for Expired {
+    async fn next(&mut self) -> AuthEvent {
+        if core::mem::take(&mut self.0) {
+            AuthEvent::Revoke
+        } else {
+            core::future::pending().await
+        }
+    }
+}
+
+#[test]
+fn an_expired_authorization_is_revoked_before_queued_commands() {
+    let gatt = queued_reads_then_credentials(0);
+    let link = BleLink::new(gatt, BARE_CAPS);
+    let mut driver = Driver::new(link, RecordingWifi::default(), Bare, true);
+    driver.machine_mut().authorize();
+
+    let err = block_on(driver.provision(&mut Expired(true))).unwrap_err();
+
+    assert_eq!(err, "disconnected");
+    assert_eq!(driver.wifi().joined, Vec::<String>::new());
+    let (link, _, _) = driver.into_parts();
+    assert!(link
+        .into_inner()
+        .seen
+        .contains(&Seen::Error(ErrorCode::NotAuthorized)));
 }

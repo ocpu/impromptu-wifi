@@ -2,6 +2,7 @@
 //! [`Machine`].
 
 use core::convert::Infallible;
+use core::pin::pin;
 
 use embassy_futures::select::{select3, Either3};
 use impromptu_wifi_proto::{
@@ -28,6 +29,10 @@ pub const SCAN_CAPACITY: usize = 16;
 /// optional traits either for real or with
 /// [`unsupported!`](impromptu_wifi_traits::unsupported), and the driver answers
 /// only the commands that are supported.
+///
+/// An authorization or device event that is ready is applied before the
+/// next command, so a command never runs under an authorization that has
+/// expired or after an event that ends provisioning.
 ///
 /// ```ignore
 /// let mut driver = Driver::new(link, wifi, device, false);
@@ -134,7 +139,7 @@ where
         events: &mut E,
     ) -> Result<Option<Url>, L::Error> {
         loop {
-            self.step_with(auth, events).await?;
+            self.serve(auth, events, true).await?;
             if self.machine.state() == State::Provisioned {
                 return Ok(self.url.clone());
             }
@@ -163,12 +168,13 @@ where
         events: &mut E,
     ) -> Result<Infallible, L::Error> {
         loop {
-            self.step_with(auth, events).await?;
+            self.serve(auth, events, false).await?;
         }
     }
 
     /// Publish pending updates, handle one command or authorization event,
-    /// and publish again.
+    /// and publish again. An authorization event that is ready wins over a
+    /// command that is ready.
     pub async fn step<A: AuthSource>(&mut self, auth: &mut A) -> Result<(), L::Error> {
         self.step_with(auth, &mut NoEvents).await
     }
@@ -180,26 +186,97 @@ where
         events: &mut E,
     ) -> Result<(), L::Error> {
         publish(&mut self.link, &mut self.machine).await?;
-        match select3(self.link.recv(&mut self.rx), auth.next(), events.next()).await {
-            Either3::First(received) => match received? {
-                Some(len) => self.handle(len).await?,
-                None => self.machine.on_rpc_error(ErrorCode::InvalidRpc),
-            },
-            Either3::Second(AuthEvent::Authorize) => self.machine.authorize(),
-            Either3::Second(AuthEvent::Revoke) => self.machine.revoke(),
-            Either3::Third(DeviceEvent::Available(available)) => {
-                self.machine.set_available(available)
-            }
-            Either3::Third(DeviceEvent::Provisioned(url)) => self.mark_provisioned(url),
-            Either3::Third(DeviceEvent::Unprovisioned) => self.mark_unprovisioned(),
-            // `DeviceEvent` is non-exhaustive: ignore events this version
-            // doesn't know.
-            Either3::Third(_) => {}
+        // `select3` polls in order and takes the first that is ready: events
+        // first, so that they apply before the next command.
+        match select3(auth.next(), events.next(), self.link.recv(&mut self.rx)).await {
+            Either3::First(event) => self.on_auth(event),
+            Either3::Second(event) => self.on_event(event),
+            Either3::Third(received) => self.on_received(received?).await?,
         }
         if self.machine.take_auth_restart() {
             auth.restart_timeout();
         }
         publish(&mut self.link, &mut self.machine).await
+    }
+
+    /// Serve commands until an authorization or device event, a command
+    /// that restarts the authorization timeout, or, with
+    /// `until_provisioned`, provisioning.
+    ///
+    /// Unlike [`step_with`](Self::step_with), this keeps the `auth.next()`
+    /// and `events.next()` futures across commands. A source that needs
+    /// several polls to produce its event, such as one that looks up an
+    /// address over D-Bus, then finishes even while commands keep
+    /// arriving; otherwise each command would start its work over.
+    async fn serve<A: AuthSource, E: EventSource>(
+        &mut self,
+        auth: &mut A,
+        events: &mut E,
+        until_provisioned: bool,
+    ) -> Result<(), L::Error> {
+        publish(&mut self.link, &mut self.machine).await?;
+        let restart = {
+            let mut auth_next = pin!(auth.next());
+            let mut event_next = pin!(events.next());
+            loop {
+                // Events first, as in `step_with`.
+                match select3(
+                    auth_next.as_mut(),
+                    event_next.as_mut(),
+                    self.link.recv(&mut self.rx),
+                )
+                .await
+                {
+                    Either3::First(event) => self.on_auth(event),
+                    Either3::Second(event) => self.on_event(event),
+                    Either3::Third(received) => {
+                        self.on_received(received?).await?;
+                        let provisioned = self.machine.state() == State::Provisioned;
+                        // `restart_timeout` needs `auth`, which `auth_next`
+                        // borrows until this block ends.
+                        let restart = self.machine.take_auth_restart();
+                        if !restart && !(until_provisioned && provisioned) {
+                            publish(&mut self.link, &mut self.machine).await?;
+                            continue;
+                        }
+                        break restart;
+                    }
+                }
+                break self.machine.take_auth_restart();
+            }
+        };
+        if restart {
+            auth.restart_timeout();
+        }
+        publish(&mut self.link, &mut self.machine).await
+    }
+
+    fn on_auth(&mut self, event: AuthEvent) {
+        match event {
+            AuthEvent::Authorize => self.machine.authorize(),
+            AuthEvent::Revoke => self.machine.revoke(),
+        }
+    }
+
+    fn on_event(&mut self, event: DeviceEvent) {
+        match event {
+            DeviceEvent::Available(available) => self.machine.set_available(available),
+            DeviceEvent::Provisioned(url) => self.mark_provisioned(url),
+            DeviceEvent::Unprovisioned => self.mark_unprovisioned(),
+            // `DeviceEvent` is non-exhaustive: ignore events this version
+            // doesn't know.
+            _ => {}
+        }
+    }
+
+    async fn on_received(&mut self, received: Option<usize>) -> Result<(), L::Error> {
+        match received {
+            Some(len) => self.handle(len).await,
+            None => {
+                self.machine.on_rpc_error(ErrorCode::InvalidRpc);
+                Ok(())
+            }
+        }
     }
 
     async fn handle(&mut self, len: usize) -> Result<(), L::Error> {

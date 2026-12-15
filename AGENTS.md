@@ -92,6 +92,9 @@ allocate nothing (fixed buffers, `heapless`).
   rules, authorization via one `may_write` gate, which updates are unsent);
   `Driver` is the async loop racing `Link::recv`, `AuthSource::next` and
   `EventSource::next` with `select3`. `Link` impls must be cancel-safe.
+  Events go first, and `run`/`provision` keep their futures across
+  commands: a command stream must not delay a revoke or an online event
+  (ADR-0002 relies on this).
   `NotifyOnJoin`/`PersistOnJoin` wrap a Wi-Fi object.
 - `impromptu-wifi-client`: the client role (session machine + `Client`).
 - `impromptu-wifi-serial` / `-ble`: transport framing for both roles; BLE is
